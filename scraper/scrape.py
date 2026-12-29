@@ -4,7 +4,7 @@ Scraper + pipeline de indicadores del Monitor de Saldos de Combustible
 (Biopetrol + Genex, Santa Cruz - Bolivia).
 
 Fuentes (cada una en su propio adaptador, mismo esquema de record):
-  - biopetrol.py -> https://app9.biocloud.info/saldos/main/donde/<pid>
+  - biopetrol.py -> https://app9.biocloud.info/saldos/main/home (una pagina por producto)
   - genex.py     -> https://genex.com.bo/estaciones/...
 Productos: 134 = GASOLINA ESPECIAL, 132 = DIESEL, 200 = PREMIUM, 300 = GNV.
 
@@ -24,7 +24,7 @@ Genera en docs/data:
 import json
 import os
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import metrics as M
 import genex
@@ -49,6 +49,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.normpath(os.path.join(HERE, "..", "docs", "data"))
 HIST = os.path.join(DATA, "history")
 RECENT_HOURS = 72
+FUERA = {v["un"] for v in biopetrol.registro().values() if v.get("fuera")}
+CIUDAD_BIO = {v["un"]: v.get("ciudad") for v in biopetrol.registro().values()}
 
 
 # --------------------------- io helpers ---------------------------
@@ -135,6 +137,45 @@ def load_history(days=20):
     return out
 
 
+def agotadas(recs, dias=10):
+    """Estaciones de Biopetrol que se quedaron sin combustible. Su guia solo lista las que
+    tienen: en las 49.234 lecturas de julio a septiembre de 2026 no hubo un solo cero; salian
+    de la lista con unos 400 L y volvian con unos 15.000, siempre antes de 7 dias. La que
+    figuro en los ultimos `dias` y no esta en una pagina bien leida entra con saldo 0."""
+    if not biopetrol.MEDICION:
+        return []
+    maestro = load_json("stations.json", {})
+    hoy = {(r["un"], r["producto_id"]) for r in recs}
+    corte = str(M.parse_dt(max(biopetrol.MEDICION.values())) - timedelta(days=dias))
+    vistas = {(h["un"], h["producto_id"]) for h in load_history(dias)
+              if h["saldo"] and h["fecha"] >= corte}
+    out = []
+    for un, pid in sorted(vistas - hoy):
+        s, fecha = maestro.get(str(un), {}), biopetrol.MEDICION.get(str(pid))
+        if s.get("marca") != "biopetrol" or not fecha:
+            continue
+        out.append({
+            "un": un, "producto_id": pid, "producto": PRODUCTOS[str(pid)], "marca": "biopetrol",
+            "nombre": s["nombre"], "direccion": s["direccion"],
+            "ciudad": CIUDAD_BIO.get(un) or s["ciudad"], "lat": s["lat"], "lng": s["lng"],
+            "fecha": fecha, "saldo": 0, "mangueras": None, "carga_promedio": None,
+            "vehiculos": 0, "tiempo_carga": None, "cola": None, "cola_nivel": None, "disp": 0,
+        })
+    return out
+
+
+def ultimo_en_historico(marca):
+    """Ultima medicion guardada de una marca, buscando desde la particion mas nueva."""
+    maestro = load_json("stations.json", {})
+    for fn in sorted((f for f in os.listdir(HIST) if f.endswith(".jsonl")), reverse=True):
+        with open(os.path.join(HIST, fn), encoding="utf-8") as f:
+            fechas = [h["fecha"] for h in map(json.loads, filter(str.strip, f))
+                      if maestro.get(str(h["un"]), {}).get("marca") == marca]
+        if fechas:
+            return max(fechas)
+    return None
+
+
 def marca_breakdown(actuales, gnv=False):
     """Desglosa un agregado de red por marca (biopetrol/genex) para el filtro de marca."""
     out = {}
@@ -172,6 +213,10 @@ def main():
         except Exception as e:  # noqa: BLE001
             print(f"ERROR {marca}: {e}", file=sys.stderr)
             recs = []
+        if marca == "biopetrol":
+            sin = agotadas(recs)
+            print(f"biopetrol: {len(sin)} agotadas (salieron de la lista)")
+            recs = recs + sin
         est = len({(r["un"], r["producto_id"]) for r in recs})
         fresh_por_marca[marca] = est
         print(f"{marca}: {len(recs)} records de {len(set(r['un'] for r in recs))} estaciones")
@@ -245,7 +290,9 @@ def main():
     # solo sirven para repoblar el snapshot actual.
     nuevos = append_measurements([r for r in records if not r.get("_carried")])
     print(f"mediciones nuevas: +{nuevos}")
-    history = load_history()
+    # Las de fuera del departamento quedan en el historico, pero no entran en lo que se muestra.
+    records = [r for r in records if r["un"] not in FUERA]
+    history = [h for h in load_history() if h["un"] not in FUERA]
 
     # ---- indicadores ----
     grouped = M.group_series(history)
@@ -350,37 +397,47 @@ def main():
         "umbrales": {"crit_veh": M.CRIT_VEH, "low_veh": M.LOW_VEH, "mid_veh": M.MID_VEH,
                      "stale_min": M.STALE_MIN},
         "productos": PRODUCTOS, "gnv_pid": GNV_PID, "liter_products": list(LITER_PRODUCTS),
+        "lecturas_24h": M.lecturas(grouped, global_latest),
         "red": red, "estaciones": est_metrics, "indicadores": M.INDICADORES,
     })
 
     # ---- Health check: que un outage silencioso deje de enmascararse ----
-    # (Biopetrol estuvo 2 semanas caido y el job "pasaba" porque Genex si traia datos.)
-    # Reloj de referencia = dato mas fresco de la red; una marca esta en ALERTA si no
-    # trajo ninguna estacion fresca este ciclo o si su ultimo dato real supera el umbral.
-    ref = M.parse_dt(actualizado)
-    salud = {}
-    alertas = []
+    # Biopetrol estuvo caido dos veces con el job "en verde" porque Genex si traia datos: dos
+    # semanas en junio de 2026 y del 14 de septiembre al 29 de diciembre. La segunda vez no
+    # saltaba porque, vencido el carry-forward, la marca quedaba sin estaciones y salia del
+    # control. Ahora se revisan siempre las dos, contra el reloj y no contra el dato mas fresco
+    # de la red. Alerta solo si el atraso supera el umbral: un parpadeo lo cubre el carry-forward.
+    ahora = (datetime.now(timezone.utc) - timedelta(hours=4)).replace(tzinfo=None, microsecond=0)
+    horas = lambda fecha: round((ahora - M.parse_dt(fecha)).total_seconds() / 3600, 1)
+    salud_prev = load_json("health.json", {}).get("marcas", {})
+    salud, alertas = {}, []
     for marca in ("biopetrol", "genex"):
-        marca_recs = [r for r in records if r.get("marca") == marca]
-        if not marca_recs:
-            continue
-        last_real = max(r["fecha"] for r in marca_recs)
-        age_h = round((ref - M.parse_dt(last_real)).total_seconds() / 3600, 1)
-        fresh = fresh_por_marca.get(marca, 0)
-        # Alerta SOLO por antiguedad sostenida (>umbral), no por un ciclo suelto en 0:
-        # un blip (fuente devuelve 0 este ciclo) lo cubre el carry-forward y su ultimo
-        # dato real sigue reciente -> age_h chico -> sin falsa alarma. Solo un outage
-        # real (fuente caida/migrada) hace crecer age_h por encima del umbral.
-        alerta = age_h > STALE_ALERT_H
-        salud[marca] = {"estaciones_frescas": fresh, "ultimo_dato_real": last_real,
-                        "antiguedad_h": age_h, "alerta": alerta}
+        previo = salud_prev.get(marca, {})
+        fechas = [r["fecha"] for r in records if r.get("marca") == marca]
+        last_real = (max(fechas) if fechas else
+                     previo.get("ultimo_dato_real") or ultimo_en_historico(marca))
+        age_h = horas(last_real) if last_real else None
+        # Un producto que no se puede leer aunque el otro si (la marca se ve "fresca" igual).
+        fallas = {pid: {"desde": previo.get("fallas", {}).get(pid, {}).get("desde") or str(ahora),
+                        "motivo": motivo}
+                  for pid, motivo in (biopetrol.FALLAS if marca == "biopetrol" else {}).items()}
+        rotas = [f for f in fallas.values() if horas(f["desde"]) > STALE_ALERT_H]
+        alerta = age_h is None or age_h > STALE_ALERT_H or bool(rotas)
+        # La corrida queda en rojo (y GitHub manda el correo) al empezar el corte y despues una
+        # vez por dia mientras dure; con una lectura cada 30 minutos serian 48 correos diarios.
+        avisado = previo.get("avisado") if alerta else None
+        avisar = alerta and (not avisado or horas(avisado) >= 24)
+        salud[marca] = {"estaciones_frescas": fresh_por_marca.get(marca, 0),
+                        "ultimo_dato_real": last_real, "antiguedad_h": age_h, "fallas": fallas,
+                        "alerta": alerta, "avisar": avisar,
+                        "avisado": str(ahora) if avisar else avisado}
         if alerta:
-            msg = (f"{marca.upper()} con dato rancio: ultimo real hace {age_h} h "
-                   f"({last_real}); mostrando 'dato viejo'")
+            msg = (f"{marca.upper()}: " + "; ".join(f"sin leer {f['motivo']}, desde {f['desde']}" for f in rotas)
+                   if rotas and age_h is not None and age_h <= STALE_ALERT_H
+                   else f"{marca.upper()} sin datos: el ultimo es de hace {age_h} h ({last_real})")
             alertas.append(msg)
             # ::warning:: -> anotacion visible en la UI de GitHub Actions
             print(f"::warning::{msg}")
-            print(f"ALERTA SALUD: {msg}", file=sys.stderr)
     write_json("health.json", {"actualizado": actualizado, "tz": "America/La_Paz (UTC-4)",
                                "umbral_alerta_h": STALE_ALERT_H, "marcas": salud,
                                "alertas": alertas})

@@ -33,7 +33,7 @@ function fmtK(n) {
 const fmtKL = n => (n == null || isNaN(n) ? '—' : fmtK(n) + ' L');
 function relTime(fechaStr) {
   if (!fechaStr) return '—';
-  const t = new Date(fechaStr.replace(' ', 'T'));
+  const t = new Date(fechaStr.replace(' ', 'T') + '-04:00');   // la fecha viene en hora de Bolivia
   const min = Math.round((Date.now() - t.getTime()) / 60000);
   if (isNaN(min)) return fechaStr;
   if (min < 1) return 'hace un momento';
@@ -42,6 +42,9 @@ function relTime(fechaStr) {
   if (h < 24) return `hace ${h} h ${min % 60} min`;
   return `hace ${Math.floor(h / 24)} d`;
 }
+const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const diaHora = f => `${f.slice(8, 10)}/${f.slice(5, 7)} ${f.slice(11, 16)}`;      // 2026-12-29 05:54 -> 29/12 05:54
+const diaLargo = f => `${Number(f.slice(8, 10))} de ${MESES[Number(f.slice(5, 7)) - 1]}`;
 
 // ---- colores ----
 function cssVar(name) {
@@ -92,7 +95,8 @@ async function loadData() {
   ]);
   // health.json es opcional (deploys viejos no lo tienen): no debe romper la carga.
   const health = await j('health.json').catch(() => null);
-  Object.assign(S, { latest, metrics, series, redSeries, stacked, heatmap, daily, health });
+  const fondo = S.fondo || await fetch('mapa_base.json?v=12').then(r => r.json()).catch(() => null);
+  Object.assign(S, { latest, metrics, series, redSeries, stacked, heatmap, daily, health, fondo });
 }
 
 // ---- tooltips de los iconos (i): hover en desktop, tap en móvil ----

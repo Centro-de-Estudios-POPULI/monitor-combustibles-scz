@@ -2,7 +2,7 @@
 
 Scraper + **dashboard de indicadores** que monitorea los **saldos de combustible** de las
 redes **Biopetrol** y **Genex** en Santa Cruz y Montero, Bolivia, con **georreferencia**:
-gasolina especial, gasolina premium, diésel y GNV. Los datos se extraen **cada 30 minutos**,
+gasolina, diésel y GNV. Los datos se extraen **cada 30 minutos**,
 se almacenan y se publican en un dashboard navegable con mapa, series temporales e
 indicadores derivados, con **filtro de marca** y vista unificada de ambas redes.
 
@@ -14,14 +14,18 @@ indicadores derivados, con **filtro de marca** y vista unificada de ambas redes.
 
 El monitor unifica dos redes (campo `marca` en todos los datos):
 
-- **Biopetrol** — `https://app9.biocloud.info/saldos/main/donde/<producto_id>`
-  (HTTPS) · `134` = Gasolina Especial, `132` = Diésel. Página de tarjetas renderizada en
-  servidor; trae saldo, autonomía en vehículos, tiempo de cola, dirección y georreferencia.
-  **No publica un id numérico**: las estaciones se mapean por **nombre** a un `un` sintético
-  estable en `scraper/biopetrol_stations.json` (preserva el histórico). Solo lista las
-  estaciones con stock en el momento.
-  <br>_(Hasta 2026-07 la fuente vivía en un host EC2 con otro formato; migró — ver la receta
-  de migración más abajo.)_
+- **Biopetrol** — `https://app9.biocloud.info/saldos/main/home`: la portada enlaza una página por
+  producto (`donde/G` gasolina, `donde/D` diésel) y cada página trae una tarjeta por estación con saldo,
+  autonomía en vehículos, avance de la cola, dirección, georreferencia y el número de la estación
+  (`modal<un>`). El código del producto **se lee de la portada por su rótulo**.
+  - Solo lista las estaciones **con stock**: en las 49.234 lecturas de julio a septiembre de 2026 no hubo
+    un cero; salían de la lista con unos 400 L y volvían con unos 15.000. Por eso la que figuró en los
+    últimos 10 días y no está en una página bien leída se guarda **agotada, con saldo 0**
+    (`agotadas()` en `scrape.py`).
+  - `biopetrol_stations.json` da la ciudad y la geo de respaldo. LUCYFER está en Oruro (`fuera`): se guarda
+    en el histórico, pero no entra en el mapa ni en los totales.
+  - Desde septiembre de 2026 publica además «Gasolina Ultra Clean» (`GU`) y «Diésel Ultra» (`DI`), con
+    precio propio. El monitor no los recoge.
 - **Genex** — `https://genex.com.bo/estaciones/...` (tabla WooCommerce renderizada en servidor).
   Productos: gasolina especial, **premium** (`200`), diésel y **GNV** (`300`). Aporta además la
   **cola de vehículos** reportada. No publica mangueras ni coordenadas: las estaciones se
@@ -33,7 +37,9 @@ conserva su último snapshot real como *dato viejo* (**carry-forward** por estac
 48 h) y se registra en `docs/data/health.json` para alertar (ver *Salud y alertas*).
 
 Productos internos: `134` especial, `132` diésel, `200` premium (litros), `300` GNV
-(solo disponible/agotado, sin litros → vista de disponibilidad). Por estación se captura:
+(solo disponible/agotado, sin litros → vista de disponibilidad). El botón de un combustible que
+ninguna red publica se oculta solo (Genex dejó de listar la premium el 29-dic-2026; desde junio
+figuraba siempre agotada). Por estación se captura:
 nombre, dirección, ciudad, **lat/lng**, marca, saldo (L), hora, y según la fuente mangueras,
 carga, autonomía en vehículos y cola.
 
@@ -59,8 +65,9 @@ scraper/
   genex.py                 Adaptador de la red Genex (fetch HTTPS + parse de la tabla)
   genex_stations.json      Registro estático Genex (un sintético, lat/lng, ciudad)
   metrics.py               Motor de indicadores (funciones puras, solo stdlib)
+  bajar_mapa_base.py       Baja los dos estilos del mapa (OpenFreeMap) a docs/mapa_base.json; se corre a mano
 docs/              Dashboard (GitHub Pages, source = /docs)
-  index.html  style.css  data.js  views.js  app.js
+  index.html  style.css  data.js  views.js  app.js  mapa_base.json
   data/
     latest.json        snapshot actual + estado por estación
     metrics.json       indicadores por estación + red + diccionario de ayuda
@@ -104,24 +111,31 @@ El Action `scrape.yml` corre **cada 30 minutos**, ejecuta el scraper, commitea l
 El histórico se deduplica por medición real (un+producto+fecha). Pages se actualiza solo.
 Se puede lanzar a mano desde **Actions → Run workflow**.
 
-> El cron nativo de GitHub es poco fiable; el disparo real lo hace un **pinger externo**
-> (cron-job.org → `workflow_dispatch`) cada 30 min. El cron del YAML queda como respaldo.
-> ⏰ El PAT del pinger vence ~2026-09-01: regenerarlo antes o el monitor deja de actualizarse.
+El ritmo lo da una **cadena propia**: al terminar, el trabajo `siguiente` espera 30 minutos y lanza la
+próxima lectura con el permiso de la misma corrida. La espera es la regla *wait timer* del entorno
+`cada-30-minutos` (Settings → Environments) y no ocupa máquina. No depende de ninguna clave: hasta
+septiembre de 2026 lo hacía un pinger de cron-job.org, su clave venció el 1-sep y el monitor quedó en
+1 a 6 lecturas por día. Si la cadena se corta, el cron de GitHub (poco puntual) la retoma. **Para
+frenarla:** `gh workflow disable scrape.yml`. Si se borra el entorno, la cadena se detiene sola.
 
 ## Salud y alertas
 
-Cada corrida escribe `docs/data/health.json` con, por marca, cuántas estaciones vinieron
-frescas, la antigüedad del último dato real y si está en **alerta** (último dato real de más de
-6 h → outage probable). El paso *Verificar salud de datos* del Action pone el run en **rojo**
-(→ notificación de GitHub) cuando hay alerta, **después** de commitear los datos. El dashboard
-muestra además un **banner** de aviso leyendo ese archivo. Así un outage o una migración de la
-fuente se detecta en horas, no en semanas.
+Cada corrida escribe `docs/data/health.json` con, por marca, cuántas estaciones vinieron frescas, la
+antigüedad del último dato real y los productos que no se pudieron leer (`fallas`). Hay **alerta** si la
+marca lleva más de 6 h sin dato, contra el reloj, o si un producto lleva más de 6 h sin poder leerse.
+Se revisan siempre las dos marcas, aunque una ya no tenga ninguna estación en el mapa: así se escapó
+el corte de Biopetrol del 14 de septiembre al 29 de diciembre de 2026.
+
+El paso *Verificar salud de datos* pone el run en **rojo** (→ correo de GitHub) al empezar el corte y
+después una vez por día mientras dure, siempre **después** de commitear los datos. La página muestra
+además un **aviso** leyendo ese archivo.
 
 ## Receta: si una fuente migra o cambia de formato
 
-Es lo que pasó con Biopetrol en 2026-07 (cambió de host EC2 a `app9.biocloud.info` y de
-formato). Señales típicas: el banner/`health.json` marca una marca en alerta, o sus estaciones
-quedan congeladas como *dato viejo*. Pasos para repararlo (toca **un solo adaptador**):
+Pasó dos veces con Biopetrol: en junio de 2026 cambió de servidor y de formato, y el 14 de septiembre,
+los códigos de sus páginas (los viejos siguen respondiendo 200, vacíos). Señales típicas: el
+aviso/`health.json` pone una marca en alerta, o sus estaciones quedan como *dato viejo*. Pasos para
+repararlo (toca **un solo adaptador**):
 
 1. **Conseguir la URL nueva** de la fuente (abrir su página en el navegador) y ver el HTML/JSON
    que sirve hoy.
@@ -129,15 +143,18 @@ quedan congeladas como *dato viejo*. Pasos para repararlo (toca **un solo adapta
    la URL base arriba y el parser (regex/estructura) según el formato nuevo. Cada adaptador es
    autónomo y devuelve el mismo esquema de record, así que no hay que tocar `scrape.py`.
 3. **Mapear los nombres** de estación a los `un` **ya existentes** en su registro
-   (`*_stations.json`) para **no romper el histórico** (indexado por `un`+producto). Estaciones
-   nuevas: agregarlas con un `un` nuevo (no reutilizar). El scraper avisa por stderr si ve una
-   estación que no está en el registro.
+   (`*_stations.json`) para **no romper el histórico** (indexado por `un`+producto). Una estación
+   nueva de Biopetrol entra sola con el número que trae la página y avisa, para agregarle la ciudad;
+   una de Genex hay que agregarla con un `un` nuevo (no reutilizar).
 4. **Probar local**: `python scraper/biopetrol.py` (o `genex.py`) imprime lo que extrae; luego
    `python scraper/scrape.py` regenera todo y `health.json` debe quedar sin alertas.
 5. **Push**. Si el repo local está atrasado, `git pull --rebase` antes (no toca `scraper/`).
 
 Para no perder la carrera contra el scheduler al pushear a mano:
 `gh workflow disable scrape.yml` → trabajar → push → `gh workflow enable scrape.yml`.
+
+**Sin dato:** Biopetrol del 20 de junio al 5 de julio y del 14 de septiembre al 29 de diciembre de 2026.
+Su guía solo muestra el momento actual, así que no se recupera de ahí.
 
 **Huecos en el histórico:** un período sin datos se muestra como **hueco** en las series (las
 series de red no arrastran un valor congelado más de 6 h). Para rellenarlo si se consiguen los
@@ -152,8 +169,11 @@ incorpora al regenerar.
 - Estaciones sin embed de mapa en la fuente aparecen en lista y gráficos, pero no en el mapa.
 - **GNV**: la fuente solo reporta disponible/agotado (sin litros), por eso se muestra como mapa
   de disponibilidad + cola, sin series ni semáforo de litros.
-- **Genex** no publica mangueras → los indicadores que dependen de ellas (saldo por surtidor,
-  capacidad teórica, saturación) no aplican a esa red y aparecen como “—”.
+- La **capacidad teórica** y la **saturación** salen del avance de la cola que publica Biopetrol («un
+  vehículo en cola avanza cada N minutos»); Genex no lo publica y esos indicadores no se muestran en su
+  detalle. El saldo por surtidor necesita las mangueras, que hoy no publica ninguna de las dos.
+- **Mapa**: teselas vectoriales de OpenFreeMap, sin clave. Se dejó CARTO porque desde agosto de 2026
+  exige una y, sin ella, estampa «API KEY REQUIRED» sobre el mapa.
 - Si Genex publica una estación nueva que no esté en `genex_stations.json`, el scraper la incluye
   sin geo y avisa por stderr para agregarla.
 - Todo en **hora de Bolivia (UTC-4)**. Las estimaciones son aproximadas, no cifras oficiales.

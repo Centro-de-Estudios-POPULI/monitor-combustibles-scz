@@ -2,16 +2,16 @@ name: Scrape saldos (cada 30 min)
 
 on:
   schedule:
-    # GitHub coalesce/retrasa crons; minutos desfasados (no en :00) para mejorar fiabilidad.
-    # OJO: el scheduler de GitHub es poco fiable; el disparo real lo hace un pinger externo
-    # (cron-job.org -> API workflow_dispatch). Este cron queda como respaldo.
-    - cron: "7,37 * * * *"   # ~cada 30 min (UTC)
-  workflow_dispatch:        # permite ejecutarlo a mano (y lo usa el pinger externo)
+    # Respaldo: GitHub atrasa o se saltea la mayoria de estas (del 13 al 29-dic-2026 corrio de
+    # 1 a 6 veces por dia). El ritmo de 30 minutos lo da la cadena del trabajo «siguiente».
+    - cron: "7,37 * * * *"   # UTC
+  workflow_dispatch:        # a mano, o desde la propia cadena
 
 permissions:
   contents: write
+  actions: write            # para lanzar la lectura siguiente
 
-concurrency:
+concurrency:                # una sola corrida a la vez, con su espera incluida: nunca hay dos cadenas
   group: scrape
   cancel-in-progress: false
 
@@ -58,10 +58,33 @@ jobs:
           python - <<'PY'
           import json, sys
           h = json.load(open('docs/data/health.json'))
-          alertas = h.get('alertas') or []
-          if alertas:
-              for a in alertas:
-                  print(f"::error::{a}")
+          for a in h.get('alertas') or []:
+              print(f"::error::{a}")
+          if any(v.get('avisar') for v in h.get('marcas', {}).values()):
               sys.exit(1)
-          print("Salud OK:", {m: v['alerta'] for m, v in h.get('marcas', {}).items()})
+          print("Salud:", {m: v['alerta'] for m, v in h.get('marcas', {}).items()})
           PY
+
+  # Cadena propia: espera 30 minutos SIN ocupar maquina (la espera es la regla «wait timer» del
+  # entorno «cada-30-minutos», en Settings > Environments) y lanza la lectura siguiente con el
+  # permiso de la propia corrida. Reemplaza al pinger de cron-job.org, cuya clave vencio el
+  # 1-sep-2026: aqui no hay clave que vencer. Si la cadena se corta, el cron la retoma.
+  siguiente:
+    needs: scrape
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    environment: cada-30-minutos
+    steps:
+      - name: Lanzar la lectura siguiente
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Si alguien borra el entorno se pierde la espera: sin ella no se relanza, para no
+          # quedar en un bucle sin pausa.
+          inicio=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)
+          minutos=$(( ($(date +%s) - $(date -d "$inicio" +%s)) / 60 ))
+          if [ "$minutos" -lt 20 ]; then
+            echo "::warning::Pasaron solo $minutos minutos: falta la espera del entorno. Sigue el cron."
+            exit 0
+          fi
+          gh workflow run scrape.yml --ref main -R "$GITHUB_REPOSITORY"

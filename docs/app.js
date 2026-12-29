@@ -16,13 +16,14 @@ function renderHealth() {
   const probs = Object.entries(marcas).filter(([, v]) => v && v.alerta);
   if (!probs.length) { el.hidden = true; el.innerHTML = ''; return; }
   const parts = probs.map(([m, v]) => {
-    const nombre = marcaLabel(m);
-    if (!v.estaciones_frescas) return `<b>${nombre}</b> sin datos en este momento`;
-    return `<b>${nombre}</b> sin actualizar desde hace ${Math.round(v.antiguedad_h)} h`;
+    const nombre = `<b>${marcaLabel(m)}</b>`;
+    if (!S.latest.estaciones.some(e => e.marca === m))
+      return `${nombre} no aparece: su última lectura es del ${diaLargo(v.ultimo_dato_real)}.`;
+    if (v.antiguedad_h > S.health.umbral_alerta_h)
+      return `${nombre} sin lecturas desde hace ${Math.round(v.antiguedad_h)} h: se muestra su último dato, que puede estar desactualizado.`;
+    return `${nombre}: no se pudo leer ${Object.keys(v.fallas || {}).map(p => PRODUCTOS[p].toLowerCase()).join(' ni ')}; se muestra su último dato.`;
   });
-  el.innerHTML = `<span class="health-ic" aria-hidden="true">⚠</span>`
-    + `<div class="health-text">${parts.join(' · ')}. `
-    + `Se muestra el último dato disponible; puede estar desactualizado.</div>`;
+  el.innerHTML = `<span class="health-ic" aria-hidden="true">⚠</span><div class="health-text">${parts.join(' ')}</div>`;
   el.hidden = false;
 }
 
@@ -30,7 +31,7 @@ function renderHealth() {
 function applyTheme(t) {
   document.documentElement.setAttribute('data-theme', t);
   try { localStorage.setItem('tema', t); } catch (e) {}
-  if (tileLayer) tileLayer.setUrl(TILES[t]);
+  ponerFondo();
   renderAll();
 }
 function initTheme() {

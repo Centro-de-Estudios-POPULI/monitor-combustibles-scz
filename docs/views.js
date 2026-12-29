@@ -93,20 +93,25 @@ function renderStockStacked() {
     lineStyle: { width: 0 }, areaStyle: { opacity: theme() === 'dark' ? .65 : .55 },
     itemStyle: { color: pal[i] }, emphasis: { focus: 'series' }, data: s.data,
   }));
-  const total = xs.map((_, j) => series.reduce((a, s) => a + (s.data[j] || 0), 0));
+  // Hora sin ninguna lectura = hueco, no un cero.
+  const total = xs.map((_, j) => series.some(s => s.data[j] != null) ? series.reduce((a, s) => a + (s.data[j] || 0), 0) : null);
   const totalSeries = {
     name: 'TOTAL', type: 'line', smooth: true, showSymbol: false, z: 20, data: total,
     lineStyle: { color: th.accent, width: 2.6 }, itemStyle: { color: th.accent }, tooltip: { show: true },
   };
-  // Señal: dónde se incorpora Genex (solo en la vista combinada), para explicar el salto.
+  // Señal: dónde se suma una marca que no estaba al inicio de la ventana, para explicar el salto.
   if (S.marca === 'todas') {
-    const gseries = st.series.filter(s => s.marca === 'genex');
-    let gStart = -1;
-    for (let j = 0; j < xs.length; j++) { if (gseries.some(s => (s.data[j] || 0) > 0)) { gStart = j; break; } }
-    if (gStart >= 0) totalSeries.markLine = {
-      symbol: 'none', silent: true, data: [{ xAxis: xs[gStart] }],
+    const entra = Object.keys(MARCAS).map(m => {
+      const propias = st.series.filter(s => s.marca === m);
+      return { m, j: xs.findIndex((_, j) => propias.some(s => (s.data[j] || 0) > 0)) };
+    }).filter(d => d.j > 0);
+    const base = Object.keys(MARCAS).length - entra.length;   // alguna tiene que venir de antes
+    if (base > 0 && entra.length) totalSeries.markLine = {
+      symbol: 'none', silent: true,
+      data: entra.map(d => ({ xAxis: xs[d.j], label: {
+        formatter: `Se suma ${marcaLabel(d.m)}`, position: d.j > xs.length / 2 ? 'insideEndBottom' : 'insideEndTop' } })),
       lineStyle: { color: cssVar('low'), type: 'dashed', width: 1.5 },
-      label: { formatter: 'Genex se suma', color: cssVar('low'), fontSize: 10, position: 'insideStartTop' },
+      label: { color: cssVar('low'), fontSize: 10 },
     };
   }
   c.setOption({
@@ -115,8 +120,9 @@ function renderStockStacked() {
       trigger: 'axis', confine: true, ...tipStyle(),
       formatter: params => {
         const tot = params.find(p => p.seriesName === 'TOTAL');
+        if (!tot || tot.value == null) return `<b>${diaHora(params[0].axisValue)}</b><br>Sin lectura`;
         const st2 = params.filter(p => p.seriesName !== 'TOTAL' && p.value > 0).sort((a, b) => b.value - a.value);
-        let html = `<b>${params[0].axisValueLabel.slice(5, 16)}</b><br><b>Total: ${fmtKL(tot ? tot.value : 0)}</b>`;
+        let html = `<b>${diaHora(params[0].axisValue)}</b><br><b>Total: ${fmtKL(tot.value)}</b>`;
         st2.slice(0, 7).forEach(p => { html += `<br>${p.marker}${p.seriesName}: ${fmtKL(p.value)}`; });
         if (st2.length > 7) html += `<br><span style="opacity:.6">+${st2.length - 7} estaciones…</span>`;
         return html;
@@ -125,10 +131,11 @@ function renderStockStacked() {
     xAxis: {
       type: 'category', data: xs, boundaryGap: false, show: true,
       axisLine: { lineStyle: { color: th.axis } },
-      axisLabel: { color: th.muted, formatter: v => v.slice(5, 10) },
+      axisLabel: { color: th.muted, interval: i => xs[i].slice(11, 13) === '00', formatter: v => `${v.slice(8, 10)}/${v.slice(5, 7)}` },
+      axisTick: { interval: i => xs[i].slice(11, 13) === '00', alignWithLabel: true },
     },
     yAxis: {
-      type: 'value', show: true, axisLabel: { color: th.muted, formatter: v => fmtK(v) },
+      type: 'value', show: true, minInterval: 1, axisLabel: { color: th.muted, formatter: v => fmtK(v) },
       splitLine: { lineStyle: { color: th.grid } },
     },
     series: [...areas, totalSeries],
@@ -143,13 +150,13 @@ function renderCompare() {
     const r = S.metrics.red[pid];
     if (!r) return '';
     const d = marca !== 'todas' ? (r.por_marca && r.por_marca[marca]) : r;
-    if (!d) return '';                         // esa marca no tiene este combustible
+    if (!d || !d.n_total) return '';           // nadie publica hoy este combustible en esa marca
     if (r.tipo === 'gnv') {
       const n = d.n_total || 0, disp = d.n_disp || 0;
       const pctDisp = n ? Math.round(100 * disp / n) : 0;
       const col = pctDisp >= 60 ? cssVar('high') : pctDisp >= 30 ? cssVar('low') : cssVar('crit');
       return `<div class="comp-card">
-        <div class="pname">${r.producto}</div>
+        <div class="pname">${PRODUCTOS[pid].toUpperCase()}</div>
         <div class="comp-row"><span>Disponible en</span><b>${disp}/${n}</b></div>
         <div class="comp-row"><span>Agotado en</span><b>${d.n_agotado || 0}</b></div>
         <div class="comp-row"><span>Disponibilidad</span><b>${pctDisp}%</b></div>
@@ -158,12 +165,12 @@ function renderCompare() {
     }
     const col = d.estres >= 40 ? cssVar('crit') : d.estres >= 15 ? cssVar('low') : cssVar('high');
     return `<div class="comp-card">
-      <div class="pname">${r.producto}</div>
+      <div class="pname">${PRODUCTOS[pid].toUpperCase()}</div>
       <div class="comp-row"><span>Stock total</span><b>${fmtKL(d.stock)}</b></div>
       <div class="comp-row"><span>Con stock</span><b>${d.n_con}/${d.n_total}</b></div>
       <div class="comp-row"><span>En crítico</span><b>${d.n_critico}</b></div>
       <div class="comp-row"><span>Vehículos</span><b>${fmt(d.vehiculos)}</b></div>
-      <div class="comp-row"><span>Estrés</span><b>${d.estres}%</b></div>
+      <div class="comp-row"><span>Estrés</span><b>${fmt(d.estres)}%</b></div>
       <div class="barmeter"><span style="width:${d.estres}%;background:${col}"></span></div>
     </div>`;
   }).join('');
@@ -171,17 +178,24 @@ function renderCompare() {
 
 // ---------- MAPA ----------
 let map, markerLayer, tileLayer, markersByKey = {};
-const TILES = {
-  light: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-  dark: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-};
+// Fondo del mapa: teselas vectoriales de OpenFreeMap, sin clave (CARTO pasó a exigir una y
+// estampaba «API KEY REQUIRED» sobre el mapa). Los dos estilos salen de mapa_base.json.
+function ponerFondo() {
+  if (!map || !S.fondo) return;
+  const estilo = S.fondo[theme()];
+  const gl = tileLayer && tileLayer.getMaplibreMap();
+  if (gl) { gl.setStyle(estilo); return; }
+  // Sin WebGL no hay fondo, pero las estaciones y sus datos se siguen viendo.
+  try { tileLayer = L.maplibreGL({ style: estilo }).addTo(map); } catch (e) { tileLayer = null; console.warn('Mapa sin fondo:', e.message); }
+}
 // Vista por defecto: ciudad de Santa Cruz dentro del 4º anillo. Las estaciones de
 // Montero (Genex) quedan fuera del encuadre, accesibles desde la lista (clic → vuela).
 const CITY_CENTER = [-17.7833, -63.1821], CITY_ZOOM = 13;
 function ensureMap() {
   if (map) { map.invalidateSize(); return; }
   map = L.map('map', { scrollWheelZoom: false, zoomSnap: 0.25 }).setView(CITY_CENTER, CITY_ZOOM);
-  tileLayer = L.tileLayer(TILES[theme()], { attribution: '&copy; OpenStreetMap, &copy; CARTO', maxZoom: 19 }).addTo(map);
+  map.setMaxZoom(19);
+  ponerFondo();
   markerLayer = L.layerGroup().addTo(map);
   const el = document.getElementById('map');
   if (window.ResizeObserver) new ResizeObserver(() => map.invalidateSize()).observe(el);
@@ -226,7 +240,7 @@ function popupHtml(e, m) {
     return `${head}<div class="pp-saldo" style="color:${e.disp ? cssVar('high') : cssVar('crit')}">${e.disp ? 'GNV disponible' : 'GNV agotado'}</div>${cola}${link}`;
   }
   const eta = m.eta_horas != null
-    ? `<div class="pp-eta" style="color:${estadoColor(etaBucket(m.eta_horas))}">Se agota en ~${m.eta_horas} h</div>` : '';
+    ? `<div class="pp-eta" style="color:${estadoColor(etaBucket(m.eta_horas))}">Se agota en ~${fmt(m.eta_horas)} h</div>` : '';
   const cola = e.cola_nivel != null ? `<div class="pp-veh">${COLA_LABEL[e.cola_nivel]}</div>` : '';
   return `${head}<div class="pp-saldo">${fmtKL(e.saldo)}</div>
     <div class="pp-veh">Alcanza para ~${fmt(Math.round(e.vehiculos))} vehículos</div>${eta}${cola}${link}`;
@@ -315,6 +329,8 @@ function deltaHtml(cur, avg) {
   if (pct === 0) return '<span class="dlt flat">≈ prom</span>';
   return `<span class="dlt ${pct > 0 ? 'up' : 'down'}">${pct > 0 ? '▲' : '▼'} ${Math.abs(pct)}% vs prom 24h</span>`;
 }
+// Indicadores que solo existen si la red publica con qué calcularlos (mangueras o avance de la cola).
+const DEPENDEN = ['saldo_por_manguera', 'capacidad_lh', 'saturacion', 'vaciado_plena_h'];
 function renderDetail() {
   const e = estaciones().find(x => keyOf(x) === S.selected);
   const box = document.getElementById('detail');
@@ -323,7 +339,7 @@ function renderDetail() {
   const m = metricOf(keyOf(e));
   document.getElementById('detail-title').textContent = 'Detalle · ' + e.nombre;
   const badge = `<span class="badge" style="background:${estadoColor(e.estado)}">${ESTADO_LABEL[e.estado] || e.estado}</span>`;
-  const rec = m.ultima_recarga ? `${fmtKL(m.ultima_recarga.delta)} · ${m.ultima_recarga.t.slice(5, 16)}` : '—';
+  const rec = m.ultima_recarga ? `${fmtKL(m.ultima_recarga.delta)} · ${diaHora(m.ultima_recarga.t)}` : '—';
   const ar = avgRecent(keyOf(e), 24);
   const sDelta = ar ? deltaHtml(e.saldo, ar.avg) : '<span class="dlt flat">acumulando</span>';
   const cells = [
@@ -331,21 +347,22 @@ function renderDetail() {
     { k: 'vehiculos', v: fmt(Math.round(e.vehiculos)), extra: sDelta },
     { label: 'Saldo prom. (24 h)', v: ar ? fmtKL(Math.round(ar.avg)) : '—' },
     { k: 'despacho_lh', v: m.despacho_lh != null ? fmtK(m.despacho_lh) + ' L/h' : '—' },
-    { k: 'eta_horas', v: m.eta_horas != null ? m.eta_horas + ' h' : '—' },
+    { k: 'eta_horas', v: m.eta_horas != null ? fmt(m.eta_horas) + ' h' : '—' },
     { k: 'saldo_por_manguera', v: m.saldo_por_manguera != null ? fmtKL(m.saldo_por_manguera) : '—' },
     { k: 'capacidad_lh', v: m.capacidad_lh != null ? fmt(m.capacidad_lh) + ' L/h' : '—' },
-    { k: 'saturacion', v: m.saturacion != null ? m.saturacion : '—' },
-    { k: 'uptime_hoy', v: m.uptime_hoy != null ? m.uptime_hoy + '%' : '—' },
+    { k: 'saturacion', v: m.saturacion != null ? fmt(m.saturacion) : '—' },
+    { k: 'uptime_hoy', v: m.uptime_hoy != null ? fmt(m.uptime_hoy) + '%' : '—' },
     { k: 'ultima_recarga', v: rec },
   ];
   if (e.cola_nivel != null) cells.push({ k: 'cola', v: COLA_LABEL[e.cola_nivel] });
+  const conDato = c => !DEPENDEN.includes(c.k) || c.v !== '—';     // Genex no permite calcularlos
   const gmaps = e.lat != null
     ? `<a class="gmaps-btn" target="_blank" rel="noopener" href="${gmapsUrl(e)}"><svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M12 2a7 7 0 0 0-7 7c0 5 7 13 7 13s7-8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z"/></svg>Cómo llegar</a>` : '';
   const mang = e.mangueras ? `${e.mangueras} mangueras · ` : '';
   box.innerHTML = `<div class="detail-head">
       <div>${badge} ${marcaPill(e)}${e.stale ? ' <span class="tag-stale">dato viejo</span>' : ''}</div>${gmaps}</div>
     <p class="detail-addr">${e.direccion || ''}${e.ciudad && e.ciudad !== 'Santa Cruz' ? ' · ' + e.ciudad : ''} · ${mang}${relTime(e.fecha)}</p>
-    <div class="metrics-grid">${cells.map(c =>
+    <div class="metrics-grid">${cells.filter(conDato).map(c =>
       `<div class="metric"><div class="mv">${c.v}</div>
         ${c.extra ? `<div class="cmp">${c.extra}</div>` : ''}
         <div class="ml">${c.label || indic(c.k).nombre} ${c.k ? infoIcon(c.k) : ''}</div></div>`).join('')}</div>`;
@@ -393,9 +410,9 @@ function renderStationChart(e, m, ar) {
   const refs = thinRefills(m.recargas || []);
   const marks = refs.map((r, i) => ({
     xAxis: r.t.replace(' ', 'T'),
-    // alterna la etiqueta arriba/abajo para que no se solapen ni se corten en el borde
+    // alterna la altura de la etiqueta para que no se solapen entre sí ni con las horas del eje
     label: { formatter: '+' + fmtK(r.delta), color: cssVar('high'), fontSize: 10,
-             position: i % 2 ? 'start' : 'end' },
+             position: 'end', distance: i % 2 ? 14 : 3 },
     lineStyle: { color: cssVar('high'), type: 'dashed' },
   }));
   if (ar) marks.push({
@@ -423,7 +440,7 @@ function renderHeatmap() {
   const horas = Array.from({ length: 24 }, (_, i) => i + 'h');
   const max = Math.max(10, ...hm.data.map(d => d[2]));
   el.setOption({
-    tooltip: { position: 'top', ...tipStyle(), formatter: p => `${hm.dias[p.value[1]]} ${p.value[0]}:00<br>${p.value[2]}% críticas` },
+    tooltip: { position: 'top', ...tipStyle(), formatter: p => `${hm.dias[p.value[1]]} ${p.value[0]}:00<br>${fmt(p.value[2])}% críticas` },
     grid: { left: 44, right: 14, top: 10, bottom: 28 },
     xAxis: { type: 'category', data: horas, show: true, splitArea: { show: true }, axisLabel: { color: t.muted, interval: 1 }, axisLine: { lineStyle: { color: t.axis } } },
     yAxis: { type: 'category', data: hm.dias, show: true, splitArea: { show: true }, axisLabel: { color: t.muted }, axisLine: { lineStyle: { color: t.axis } } },
@@ -441,32 +458,35 @@ function renderDaily() {
   const day = dates[dates.length - 1];
   const rows = (S.daily[day] || []).filter(r => r.producto_id === S.pid).sort((a, b) => b.saldo_prom - a.saldo_prom);
   if (!rows.length) { el.innerHTML = `<div class="empty">Sin datos diarios para ${PRODUCTOS[S.pid]}.</div>`; return; }
-  el.innerHTML = `<p class="card-note">Día ${day} · combustible: ${PRODUCTOS[S.pid]}</p>
+  el.innerHTML = `<p class="card-note">Día ${day.split('-').reverse().join('/')} · combustible: ${PRODUCTOS[S.pid]}</p>
     <table><thead><tr>
       <th>Estación</th><th class="num">Mín</th><th class="num">Prom</th><th class="num">Máx</th>
       <th class="num">Recargas</th><th class="num">Vol. recargado</th><th class="num">% crítico</th>
     </tr></thead><tbody>${rows.map(r => `<tr>
       <td>${r.nombre}</td><td class="num">${fmtK(r.saldo_min)}</td><td class="num">${fmtK(r.saldo_prom)}</td>
       <td class="num">${fmtK(r.saldo_max)}</td><td class="num">${r.n_recargas}</td>
-      <td class="num">${fmtK(r.vol_recargado)}</td><td class="num">${r.pct_critico}%</td></tr>`).join('')}</tbody></table>`;
+      <td class="num">${fmtK(r.vol_recargado)}</td><td class="num">${fmt(r.pct_critico)}%</td></tr>`).join('')}</tbody></table>`;
 }
 
 // ---------- METODOLOGÍA ----------
 function renderMetodologia() {
   document.getElementById('metodo-intro').innerHTML = `
-    <p>Este monitor extrae cada <b>15 minutos</b> los saldos de combustible que publican la
+    <p>Este monitor lee varias veces al día los saldos de combustible que publican la
        <b>Guía Biopetrol</b> y el <b>portal de estaciones Genex</b> en Santa Cruz y Montero, los almacena
-       y calcula indicadores.</p>
-    <p>De Biopetrol obtenemos, por estación: el <code>saldo</code> en litros, la hora, el número de
-       <code>mangueras</code>, la carga promedio por vehículo y la georreferencia. De Genex obtenemos el
-       saldo en litros (gasolina especial, premium y diésel), la <b>cola de vehículos</b> reportada y, para
-       el <b>GNV</b>, solo su disponibilidad (disponible/agotado, sin litros). Genex no publica mangueras,
-       así que los indicadores que dependen de ellas no aplican a esa red.</p>
+       y calcula indicadores. En las últimas 24 horas hizo <b>${S.metrics.lecturas_24h || '—'}</b> lecturas.</p>
+    <p>De Biopetrol obtenemos, por estación: el <code>saldo</code> en litros, la hora, los vehículos que
+       alcanza a cargar, cada cuánto avanza la cola y la georreferencia. Su guía solo lista las estaciones que
+       tienen combustible: la que sale de la lista se cuenta como agotada. De Genex obtenemos el saldo en litros
+       (gasolina y diésel), la <b>cola de vehículos</b> reportada y, para el <b>GNV</b>, solo su
+       disponibilidad (disponible/agotado, sin litros).</p>
     <p>Las dos redes se distinguen en el mapa por su forma (Biopetrol círculo, Genex cuadrado) y se pueden
        aislar con el <b>filtro de marca</b>. Todo se maneja en <b>hora de Bolivia (UTC-4)</b>. Las estimaciones
-       de despacho, tiempo de agotamiento y saturación son aproximaciones basadas en la evolución del saldo.</p>`;
+       de despacho, tiempo de agotamiento y saturación son aproximaciones basadas en la evolución del saldo.</p>
+    <p>De Biopetrol no hay lecturas entre el 14 de septiembre y el 29 de diciembre de 2026: la red cambió las
+       direcciones de su guía, que solo muestra el momento actual, y ese tramo no se puede recuperar.</p>`;
   const ind = S.metrics.indicadores;
-  document.getElementById('metodo-indicadores').innerHTML = Object.values(ind).map(d =>
+  const usado = k => !DEPENDEN.includes(k) || Object.values(S.metrics.estaciones).some(m => m[k] != null);
+  document.getElementById('metodo-indicadores').innerHTML = Object.keys(ind).filter(usado).map(k => ind[k]).map(d =>
     `<div class="indic"><div class="it"><span>${d.nombre}</span><span class="iu">${d.unidad || ''}</span></div>
       <div class="id">${d.desc}</div></div>`).join('');
 }
@@ -490,7 +510,7 @@ function lineChart(id, data, opts = {}) {
     tooltip: { trigger: 'axis', confine: true,
       valueFormatter: v => (opts.kAxis ? fmtKL(v) : fmt(v) + (opts.suffix || '')), ...tipStyle() },
     xAxis: { type: 'time', show: true, axisLine: { lineStyle: { color: t.axis } }, axisLabel: { color: t.muted } },
-    yAxis: { type: 'value', show: true, max: ymax,
+    yAxis: { type: 'value', show: true, max: ymax, minInterval: 1,
       axisLabel: { color: t.muted, formatter: v => (opts.kAxis ? fmtK(v) : v.toLocaleString('es-BO')) },
       splitLine: { lineStyle: { color: t.grid } } },
     series: [{
@@ -516,7 +536,7 @@ function renderHero() {
   const chips = [
     { v: fmtKL(g.stock), l: 'Gasolina disponible' },
     { v: fmtKL(d.stock), l: 'Diésel disponible' },
-    { v: nEst, l: 'estaciones (Biopetrol + Genex)' },
+    { v: nEst, l: `estaciones (${Object.keys(MARCAS).filter(m => S.latest.estaciones.some(e => e.marca === m)).map(marcaLabel).join(' + ')})` },
   ];
   document.getElementById('hero-stats').innerHTML = chips.map(c =>
     `<div class="hero-stat"><div class="hv">${c.v}</div><div class="hl">${c.l}</div></div>`).join('');
@@ -593,6 +613,11 @@ function requestLocation() {
 
 // ---------- render de toda la página ----------
 function renderAll() {
+  // Un combustible que ninguna red publica hoy no tiene botón (Genex dejó de listar la premium el 29/12/2026).
+  document.querySelectorAll('#producto-seg .seg-btn').forEach(b => {
+    b.hidden = !S.latest.estaciones.some(e => e.producto_id === Number(b.dataset.pid));
+    if (b.hidden && S.pid === Number(b.dataset.pid)) document.querySelector('#producto-seg .seg-btn[data-pid="134"]').click();
+  });
   const steps = [renderHero, renderEstaciones, renderMapa, renderReco, renderResumen, renderPatrones, renderMetodologia];
   steps.forEach(fn => { try { fn(); } catch (e) { console.error('Error en', fn.name, e); } });
   setTimeout(() => Object.values(charts).forEach(c => c.resize()), 40);

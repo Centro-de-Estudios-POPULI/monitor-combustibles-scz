@@ -113,16 +113,15 @@ def station_metrics(points, attrs, global_latest_dt):
     if veh is None:
         veh = saldo / carga
     mangueras = attrs.get("mangueras") or 0
-    t_mang = attrs.get("tiempo_carga") or 0  # min por manguera
+    avance = attrs.get("tiempo_carga")       # un vehiculo en cola avanza cada `avance` minutos
 
     despacho = despacho_rate(points, last_dt)
     refills = detect_refills(points)
     ultima_recarga = refills[-1] if refills else None
 
-    # Capacidad teorica de despacho (L/h) = surtidores x (litros/veh / min-por-veh) x 60
-    cap = None
-    if mangueras and t_mang:
-        cap = mangueras * (carga / t_mang) * 60
+    # Capacidad teorica de despacho (L/h): los vehiculos por hora que atiende la cola, con
+    # todos los surtidores de la estacion, por los litros que carga cada uno.
+    cap = carga * 60 / avance if avance else None
 
     # ETA a cero: solo si esta bajando
     eta_h = None
@@ -246,7 +245,7 @@ def stacked_series(grouped, pid, stations_meta, max_days=7, bucket_min=60):
                 else:
                     break
             if val is None:
-                data.append(0)                   # antes de la primera medicion de la estacion
+                data.append(None)                # antes de su primera medicion no hay dato (no es un cero)
             elif (b_end - val_dt) > FF_MAX:
                 data.append(None)                # hueco: no arrastrar litros congelados de dias atras
             else:
@@ -255,6 +254,12 @@ def stacked_series(grouped, pid, stations_meta, max_days=7, bucket_min=60):
         series.append({"un": un, "nombre": meta.get("nombre", f"UN-{un}"),
                        "marca": meta.get("marca"), "data": data})
     return {"t": times, "series": series}
+
+
+def lecturas(grouped, latest, horas=24):
+    """Cuantas lecturas tuvo en las ultimas `horas` la estacion mas leida: la frecuencia real."""
+    corte = latest - timedelta(hours=horas)
+    return max((sum(1 for p in pts if p[0] > corte) for pts in grouped.values()), default=0)
 
 
 def heatmap_hora_dia(net_series):
@@ -317,62 +322,62 @@ INDICADORES = {
     "saldo": {
         "nombre": "Saldo disponible",
         "unidad": "litros",
-        "desc": "Volumen de combustible que la estacion tiene en este momento, segun la ultima medicion de la fuente.",
+        "desc": "Volumen de combustible que la estación tiene en este momento, según la última medición de la fuente.",
     },
     "vehiculos": {
-        "nombre": "Autonomia en vehiculos",
-        "unidad": "vehiculos",
-        "desc": "Cuantos vehiculos alcanza a cargar el saldo actual, asumiendo una carga promedio de 40 litros por vehiculo.",
+        "nombre": "Autonomía en vehículos",
+        "unidad": "vehículos",
+        "desc": "Cuántos vehículos alcanza a cargar el saldo actual, asumiendo una carga promedio de 40 litros de gasolina o 250 de diésel por vehículo.",
     },
     "estado": {
         "nombre": "Estado",
         "unidad": "",
-        "desc": "Semaforo hibrido: una estacion es critica si su autonomia baja de 50 vehiculos O si, al ritmo de despacho actual, se agota en menos de 3 horas. Luego: bajo (<150 veh.), medio (<400) y alto (>=400).",
+        "desc": "Semáforo híbrido: una estación es crítica si su autonomía baja de 50 vehículos O si, al ritmo de despacho actual, se agota en menos de 3 horas. Luego: bajo (<150 veh.), medio (<400) y alto (>=400).",
     },
     "despacho_lh": {
         "nombre": "Tasa de despacho",
         "unidad": "litros/hora",
-        "desc": "Velocidad a la que se esta vaciando el tanque, calculada con la caida del saldo en las ultimas horas. Es un proxy de la demanda real.",
+        "desc": "Velocidad a la que se está vaciando el tanque, calculada con la caída del saldo en las últimas horas. Es un proxy de la demanda real.",
     },
     "eta_horas": {
         "nombre": "Tiempo hasta agotarse",
         "unidad": "horas",
-        "desc": "Proyeccion de cuanto durara el saldo al ritmo de despacho actual (saldo / tasa de despacho). Solo aplica si la estacion esta bajando.",
+        "desc": "Proyección de cuánto durará el saldo al ritmo de despacho actual (saldo / tasa de despacho). Solo aplica si la estación está bajando.",
     },
     "saldo_por_manguera": {
         "nombre": "Saldo por surtidor",
         "unidad": "litros/manguera",
-        "desc": "Saldo dividido entre el numero de mangueras. Mide mejor que el saldo bruto cuanta cola puede atender cada punto de carga.",
+        "desc": "Saldo dividido entre el número de mangueras. Mide mejor que el saldo bruto cuánta cola puede atender cada punto de carga.",
     },
     "capacidad_lh": {
-        "nombre": "Capacidad teorica de despacho",
+        "nombre": "Capacidad teórica de despacho",
         "unidad": "litros/hora",
-        "desc": "Maximo que la estacion podria despachar: mangueras x (litros por vehiculo / minutos por vehiculo) x 60.",
+        "desc": "Lo máximo que la estación podría despachar: los vehículos por hora que avanza la cola, según la red, por los litros que carga cada uno. Solo Biopetrol publica ese dato.",
     },
     "saturacion": {
-        "nombre": "Indice de saturacion",
+        "nombre": "Índice de saturación",
         "unidad": "ratio 0-1",
-        "desc": "Despacho observado dividido por la capacidad teorica. Cerca de 1 significa que la estacion opera al limite.",
+        "desc": "Despacho observado dividido por la capacidad teórica. Cerca de 1 significa que la estación opera al límite.",
     },
     "vaciado_plena_h": {
         "nombre": "Vaciado a plena demanda",
         "unidad": "horas",
-        "desc": "Cuanto duraria el saldo si la estacion despachara a su capacidad maxima sin parar.",
+        "desc": "Cuánto duraría el saldo si la estación despachara a su capacidad máxima sin parar.",
     },
     "uptime_hoy": {
         "nombre": "Disponibilidad hoy",
         "unidad": "%",
-        "desc": "Porcentaje de las mediciones de hoy en las que la estacion tuvo combustible (saldo > 0).",
+        "desc": "Porcentaje de las mediciones de hoy en las que la estación tuvo combustible (saldo > 0).",
     },
     "pct_critico_hoy": {
-        "nombre": "Tiempo en critico hoy",
+        "nombre": "Tiempo en crítico hoy",
         "unidad": "%",
-        "desc": "Porcentaje de las mediciones de hoy en estado critico (autonomia menor a 50 vehiculos).",
+        "desc": "Porcentaje de las mediciones de hoy en estado crítico (autonomía menor a 50 vehículos).",
     },
     "ultima_recarga": {
-        "nombre": "Ultima recarga",
+        "nombre": "Última recarga",
         "unidad": "fecha / litros",
-        "desc": "Momento y volumen del ultimo reabastecimiento detectado (un salto del saldo hacia arriba). Buen indicio de cuando conviene ir.",
+        "desc": "Momento y volumen del último reabastecimiento detectado (un salto del saldo hacia arriba). Buen indicio de cuándo conviene ir.",
     },
     "stock_red": {
         "nombre": "Stock total de la red",
@@ -380,23 +385,23 @@ INDICADORES = {
         "desc": "Suma del saldo de todas las estaciones de un combustible. El gran indicador de coyuntura de la ciudad.",
     },
     "estres_red": {
-        "nombre": "Indice de estres de la red",
-        "unidad": "% estaciones criticas",
-        "desc": "Porcentaje de estaciones en estado critico o secas. Mide la tension del abastecimiento en toda la ciudad.",
+        "nombre": "Índice de estrés de la red",
+        "unidad": "% de estaciones críticas",
+        "desc": "Porcentaje de estaciones en estado crítico o secas. Mide la tensión del abastecimiento en toda la ciudad.",
     },
     "stale": {
         "nombre": "Dato desactualizado",
         "unidad": "",
-        "desc": "El sensor de esta estacion no reporta hace mas de 45 minutos; el saldo mostrado puede no ser confiable.",
+        "desc": "El sensor de esta estación no reporta hace más de 45 minutos; el saldo mostrado puede no ser confiable.",
     },
     "cola": {
-        "nombre": "Cola de vehiculos",
+        "nombre": "Cola de vehículos",
         "unidad": "nivel",
         "desc": "Longitud de la fila que reporta Genex para ese surtidor: sin cola, poca, hay o mucha cola. Es un indicio directo de la demanda en sitio (Biopetrol no lo publica).",
     },
     "disponibilidad": {
         "nombre": "Disponibilidad de GNV",
         "unidad": "disponible / agotado",
-        "desc": "Para el gas natural vehicular la fuente no reporta litros, solo si la estacion tiene GNV disponible o agotado. Por eso el GNV se muestra como mapa de disponibilidad y no con saldos.",
+        "desc": "Para el gas natural vehicular la fuente no reporta litros, solo si la estación tiene GNV disponible o agotado. Por eso el GNV se muestra como mapa de disponibilidad y no con saldos.",
     },
 }

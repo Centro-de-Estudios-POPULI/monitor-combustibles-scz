@@ -4,12 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Monitor de Combustibles · Santa Cruz · POPULI</title>
-  <meta name="description" content="Saldos de gasolina y diésel en estaciones de Santa Cruz (Bolivia), cada 15 minutos: mapa interactivo, indicadores y series temporales. Centro de Estudios POPULI.">
+  <meta name="description" content="Saldos de gasolina y diésel en estaciones de Santa Cruz (Bolivia), varias veces al día: mapa interactivo, indicadores y series temporales. Centro de Estudios POPULI.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230A9396'/%3E%3Ctext x='16' y='23' font-family='Georgia,serif' font-size='20' font-weight='700' fill='white' text-anchor='middle'%3EP%3C/text%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Playfair+Display:ital,wght@0,600;0,700;1,400;1,500&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=11">
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+  <link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
   <!-- ===== NAVBAR ===== -->
@@ -21,7 +22,7 @@
           <text x="92" y="87" font-family="'Playfair Display',Georgia,serif" font-size="55" font-weight="400" font-style="italic" letter-spacing="1" class="logo-opuli">opuli</text>
         </svg>
         <span class="nav-divider"></span>
-        <img src="upsa.svg?v=11" class="upsa-logo" alt="UPSA · Universidad Privada de Santa Cruz" />
+        <img src="upsa.svg?v=12" class="upsa-logo" alt="UPSA · Universidad Privada de Santa Cruz" />
       </div>
       <div class="nav-center">Monitor de Combustibles · Santa Cruz</div>
       <div class="nav-right">
@@ -40,9 +41,9 @@
     <div class="hero-inner">
       <p class="hero-kicker">Centro de Estudios de Políticas Públicas para la Libertad · UPSA</p>
       <h1>Monitor de Saldos de Combustible <em>· Santa Cruz</em></h1>
-      <p class="hero-desc">Seguimiento en tiempo casi real de los saldos de combustible en las estaciones
-        <b>Biopetrol</b> y <b>Genex</b> de Santa Cruz y Montero: gasolina especial, premium, diésel y GNV,
-        con mapa interactivo, indicadores de abastecimiento y series históricas. Actualizado cada 30 minutos.</p>
+      <p class="hero-desc">Seguimiento de los saldos de combustible en las estaciones
+        <b>Biopetrol</b> y <b>Genex</b> de Santa Cruz y Montero: gasolina, diésel y GNV,
+        con mapa interactivo, indicadores de abastecimiento y series históricas. Se actualiza varias veces al día.</p>
       <div class="hero-stats" id="hero-stats"></div>
     </div>
   </header>
@@ -80,7 +81,7 @@
     <div class="help-banner" id="help-banner" hidden>
       <div class="help-text">
         <b>👋 ¿Cómo usar el monitor?</b>
-        <span>Elegí el <b>combustible</b> (gasolina, premium, diésel o GNV) y la <b>marca</b> en la barra de arriba ·
+        <span>Elegí el <b>combustible</b> y la <b>marca</b> en la barra de arriba ·
           tocá una estación en el mapa o la lista para ver su <b>detalle</b> y evolución ·
           usá <b>📍 Mi ubicación</b> para que te recomiende la estación con stock más cercana.</span>
       </div>
@@ -188,9 +189,9 @@
           <text x="92" y="87" font-family="'Playfair Display',Georgia,serif" font-size="55" font-weight="400" font-style="italic" letter-spacing="1" class="logo-opuli">opuli</text>
         </svg>
         <span class="nav-divider"></span>
-        <img src="upsa.svg?v=11" class="upsa-logo foot-upsa" alt="UPSA · Universidad Privada de Santa Cruz" />
+        <img src="upsa.svg?v=12" class="upsa-logo foot-upsa" alt="UPSA · Universidad Privada de Santa Cruz" />
       </div>
-      <p>Datos extraídos automáticamente de la Guía Biopetrol y del portal de estaciones Genex cada 30 minutos ·
+      <p>Datos extraídos automáticamente de la Guía Biopetrol y del portal de estaciones Genex, varias veces al día ·
          Centro de Estudios POPULI · UPSA. Hora de Bolivia (UTC-4). Las estimaciones de autonomía, despacho y
          tiempo de agotamiento son aproximadas.</p>
     </div>
@@ -199,9 +200,11 @@
   <div id="tooltip" class="tooltip"></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
-  <script src="data.js?v=11"></script>
-  <script src="views.js?v=11"></script>
-  <script src="app.js?v=11"></script>
+  <script src="data.js?v=12"></script>
+  <script src="views.js?v=12"></script>
+  <script src="app.js?v=12"></script>
 </body>
 </html>

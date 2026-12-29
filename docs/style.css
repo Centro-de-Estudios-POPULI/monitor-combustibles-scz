@@ -342,3 +342,4 @@ tr:hover td{background:var(--panel2)}
   .reco-head{flex-direction:column;align-items:stretch}
   .reco-btn{width:100%}
 }
+.seg-btn[hidden]{display:none}
