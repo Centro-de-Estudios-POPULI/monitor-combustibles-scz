@@ -51,20 +51,26 @@ PRODUCTO_NOMBRE = {"134": "GASOLINA ESPECIAL", "132": "DIESEL",
 COLA_NIVEL = {"no hay cola": 0, "poca cola": 1, "hay cola": 2, "mucha cola": 3}
 
 
-def fetch(retries=3, timeout=45, backoff=3):
+def fetch(retries=4, timeout=45, backoff=5):
     """Descarga la web de GENEX con reintentos+backoff. Un blip transitorio
     (timeout/WAF/5xx) en un solo intento hacia que TODA la marca entrara en
     carry-forward y el monitor mostrara 'dato viejo' por 30 min; los reintentos
-    absorben ese parpadeo."""
+    absorben ese parpadeo. Tambien cuenta como blip una pagina que llega entera pero
+    sin ninguna estacion: pasa en una de cada siete lecturas desde GitHub."""
     last = None
     for i in range(retries):
         try:
             req = urllib.request.Request(URL, headers={
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) combustibles-monitor"})
             with urllib.request.urlopen(req, timeout=timeout) as r:
-                return r.read().decode("utf-8", errors="replace")
+                html = r.read().decode("utf-8", errors="replace")
+            if 'class="station_name"' in html:
+                return html
+            titulo = _clean(_search(r"(?i)<title[^>]*>(.*?)</title>", html)) or "sin titulo"
+            raise ValueError(f"pagina sin estaciones ({len(html)} caracteres, «{titulo[:80]}»)")
         except Exception as e:  # noqa: BLE001
             last = e
+            print(f"genex, intento {i + 1}: {e}", file=sys.stderr)
             if i < retries - 1:
                 time.sleep(backoff * (i + 1))
     raise last
